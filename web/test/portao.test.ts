@@ -142,7 +142,7 @@ test("Edge Function: desafio, verificação, cookie e passagem", { timeout: 60_0
   assert.match(r.headers.get("content-type")!, /javascript/);
   // 4. robots.txt, sitemap, icones e a landing /sobre/ passam sem cookie, e sem noindex.
   for (const livre of ["/robots.txt", "/llms.txt", "/sitemap.xml", "/favicon.svg", "/favicon.ico", "/sobre", "/sobre/",
-    "/sobre/index.html", "/sobre/sobre.css"]) {
+    "/sobre/index.html", "/sobre/sobre.css", "/sobre/og.png"]) {
     c = contexto();
     r = await portao(new Request("https://site.exemplo" + livre, { headers: { "user-agent": "Googlebot/2.1" } }), c.ctx);
     assert.equal(c.chamou(), true, livre);
