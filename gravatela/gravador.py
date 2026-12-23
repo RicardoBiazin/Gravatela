@@ -16,12 +16,14 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .audio import CapturaAudio, DispositivoAudio
 from .codificador import NOMES, Codificador
 from .tela import CapturaTela, Monitor
 
 _VIDEO, _AUDIO = 0, 1
+MEMORIA_FILA = 512 * 1024 * 1024  # quadros à espera do codificador; em 4K a 60 fps, 1 s passaria de 2 GB
 
 
 @dataclass
@@ -37,12 +39,14 @@ class Resumo:
 class Gravador:
     def __init__(self, caminho: str, monitor: Monitor, fps: int = 30,
                  saida_audio: DispositivoAudio | None = None, codificador: str = "auto", cursor: bool = True,
-                 microfone: DispositivoAudio | None = None):
+                 microfone: DispositivoAudio | None = None, reduzir_ruido: bool = True):
+        """reduzir_ruido vale só para o microfone; o áudio do PC é gravado como toca."""
         self.caminho = caminho
         self.monitor = monitor
         self.fps = fps
         self.saida_audio = saida_audio
         self.microfone = microfone
+        self.reduzir_ruido = reduzir_ruido
         self.preferencia = codificador
         self.cursor = cursor
         self.erro: BaseException | None = None
@@ -103,11 +107,24 @@ class Gravador:
                     i = len(self._capturas)
                     self._capturas.append(CapturaAudio(disp, lambda t, d, i=i: self._ao_receber_audio(i, t, d)))
                     self._nomes_fontes.append(nome)
-            formatos = [(c.taxa, c.canais) for c in self._capturas]
+            formatos = [(c.taxa, c.canais, self.reduzir_ruido and c.dispositivo.microfone) for c in self._capturas]
             self._codificador = Codificador(self.caminho, captura.largura, captura.altura, self.fps,
                                             formatos, self.preferencia)
         except Exception:
             captura.fechar()
+            raise
+        # O áudio abre antes de o relógio começar: abrir o dispositivo pode levar 1 s, e esse
+        # tempo ficaria mudo no começo do vídeo. Até lá os pacotes são ignorados.
+        try:
+            for c in self._capturas:
+                c.iniciar()
+        except Exception as e:
+            self.erro = e
+            for c in self._capturas:
+                c.parar()
+            captura.fechar()
+            self._codificador.fechar(0)
+            Path(self.caminho).unlink(missing_ok=True)  # só tem o cabeçalho
             raise
         self._t0 = time.perf_counter()
         self.gravando = True
@@ -116,13 +133,6 @@ class Gravador:
         self._threads = [cod, tela]
         cod.start()
         tela.start()
-        try:
-            for c in self._capturas:
-                c.iniciar()
-        except Exception as e:
-            self.erro = e
-            self.parar()
-            raise
 
     def pausar(self) -> None:
         if self.gravando and not self.pausado:
@@ -158,7 +168,8 @@ class Gravador:
 
     def _laco_tela(self, captura: CapturaTela) -> None:
         intervalo = 1.0 / self.fps
-        limite_fila = max(self.fps, 10)  # ~1 s de quadros; cada um tem largura*altura*4 bytes
+        # ~1 s de quadros, ou menos se passar de MEMORIA_FILA.
+        limite_fila = max(4, min(max(self.fps, 10), MEMORIA_FILA // (captura.largura * captura.altura * 4)))
         proximo = self._t0
         try:
             while not self._parar.is_set():

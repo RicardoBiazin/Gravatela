@@ -4,6 +4,7 @@
     python app.py --gravar 10              grava 10 s da tela principal com o áudio padrão
     python app.py --gravar 10 --sem-audio --saida teste.mp4 --fps 60 --codificador cpu
     python app.py --gravar 10 --microfone --regiao 100,100,1280,720
+    python app.py --gravar 10 --microfone --sem-reducao-ruido
     python app.py --listar                 telas, saídas de áudio e codificadores
     python app.py --versao
     python app.py --autoverificacao        grava 2 s num arquivo temporário e confere (usado no build)
@@ -48,7 +49,8 @@ def listar() -> None:
 
 
 def gravar(segundos: float, saida: str | None, tela: int, fps: int, com_audio: bool, codificador: str,
-           microfone: bool = False, regiao: str | None = None, pausa: tuple[float, float] | None = None):
+           microfone: bool = False, regiao: str | None = None, pausa: tuple[float, float] | None = None,
+           reduzir_ruido: bool = True):
     """pausa = (aos quantos segundos pausar, por quantos segundos); usado na autoverificação."""
     from gravatela.audio import microfone_padrao, saida_padrao
     from gravatela.gravador import Gravador
@@ -69,7 +71,8 @@ def gravar(segundos: float, saida: str | None, tela: int, fps: int, com_audio: b
     if saida is None:
         Path(pasta_padrao()).mkdir(parents=True, exist_ok=True)
         saida = str(Path(pasta_padrao()) / f"{NOME}_{datetime.now():%Y-%m-%d_%H-%M-%S}.mp4")
-    g = Gravador(saida, area, fps, saida_padrao() if com_audio else None, codificador, microfone=mic)
+    g = Gravador(saida, area, fps, saida_padrao() if com_audio else None, codificador, microfone=mic,
+                 reduzir_ruido=reduzir_ruido)
     g.iniciar()
     try:
         while g.segundos < segundos and not g.erro:
@@ -113,6 +116,15 @@ def autoverificacao() -> int:
                 linhas.append(f"áudio {a.codec_context.name} {dur_a:.2f} s")
         destino.unlink()
         destino.parent.rmdir()
+        # O modelo da redução de ruído precisa ter ido junto no .exe e funcionar.
+        import numpy as np
+        from gravatela.ruido import RedutorRuido
+        chiado = np.random.default_rng(0).normal(0, 600, (96000, 2)).astype(np.int16)  # 2 s
+        for _ in range(3):  # um defeito antigo do FFmpeg só aparecia da segunda vez em diante
+            limpo = RedutorRuido().processar(chiado)
+        queda = 20 * np.log10(chiado[48000:].std() / max(limpo[48000:].std(), 1e-3))
+        assert queda > 15, f"redução de ruído cortou só {queda:.0f} dB"
+        linhas.append(f"redução de ruído: chiado {queda:.0f} dB mais baixo")
         # A janela também precisa montar (offscreen, sem aparecer).
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
         os.environ["GRAVATELA_CONFIG"] = str(Path(tempfile.mkdtemp(prefix="gravatela_")) / "config.ini")
@@ -144,6 +156,7 @@ def main(argv=None) -> int:
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--sem-audio", action="store_true", help="sem o áudio do PC")
     ap.add_argument("--microfone", action="store_true", help="grava também o microfone padrão")
+    ap.add_argument("--sem-reducao-ruido", action="store_true", help="grava o microfone como ele é")
     ap.add_argument("--regiao", metavar="X,Y,L,A", help="grava só esta área (pixels físicos)")
     ap.add_argument("--codificador", default="auto", help="auto, cpu, h264_nvenc, h264_qsv ou h264_amf")
     args = ap.parse_args(argv)
@@ -160,7 +173,7 @@ def main(argv=None) -> int:
             listar()
             return 0
         r = gravar(args.gravar, args.saida, args.tela, args.fps, not args.sem_audio, args.codificador,
-                   args.microfone, args.regiao)
+                   args.microfone, args.regiao, reduzir_ruido=not args.sem_reducao_ruido)
         _escrever(f"Salvo: {r.caminho} ({r.segundos:.1f} s, {r.quadros} quadros, {r.descartados} descartados, "
                   f"{r.codificador}, áudio={'sim' if r.com_audio else 'não'})")
         return 0

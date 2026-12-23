@@ -6,7 +6,7 @@ codificador, pelo relógio (ver codificador.Mixer).
 """
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 import pyaudiowpatch as pyaudio
@@ -83,6 +83,19 @@ def microfone_padrao() -> DispositivoAudio | None:
     return mics[0] if mics else None
 
 
+def _indice_atual(p: pyaudio.PyAudio, d: DispositivoAudio) -> int:
+    """O índice muda quando se pluga ou tira um dispositivo depois da listagem: confere pelo nome."""
+    wasapi = p.get_host_api_info_by_type(pyaudio.paWASAPI)["index"]
+    for i in (d.indice, *range(p.get_device_count())):
+        try:
+            info = p.get_device_info_by_index(i)
+        except OSError:  # índice que não existe mais
+            continue
+        if info["hostApi"] == wasapi and _como_dispositivo(info, d.padrao, d.microfone) == replace(d, indice=i):
+            return i
+    raise OSError(f"\"{d.nome}\" foi desconectado ou mudou de formato. Atualize as listas e escolha de novo.")
+
+
 class CapturaAudio:
     """Abre o dispositivo e entrega (instante perf_counter, bytes PCM s16 intercalado) a cada pacote."""
 
@@ -106,7 +119,7 @@ class CapturaAudio:
         self._pa = pyaudio.PyAudio()
         try:
             self._fluxo = self._pa.open(format=pyaudio.paInt16, channels=self.canais, rate=self.taxa,
-                                        input=True, input_device_index=self.dispositivo.indice,
+                                        input=True, input_device_index=_indice_atual(self._pa, self.dispositivo),
                                         frames_per_buffer=int(self.taxa * 0.02),
                                         stream_callback=self._callback)
         except Exception:

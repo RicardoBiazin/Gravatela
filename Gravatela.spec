@@ -23,7 +23,8 @@ import PySide6 as _PySide6
 _traducoes = pathlib.Path(_PySide6.__file__).parent / "translations"
 datas = [(str(_traducoes / f"{c}.qm"), "PySide6/translations")
          for c in ("qtbase_pt_BR", "qt_pt_BR") if (_traducoes / f"{c}.qm").is_file()]
-datas += [(str(_icone), "recursos"), ("LICENSE", ".")]
+datas += [(str(_icone), "recursos"), ("LICENSE", "."),
+          ("recursos/rnnoise.rnnn", "recursos"), ("recursos/rnnoise-LICENCA.txt", "recursos")]
 
 a = Analysis(
     ["app.py"],

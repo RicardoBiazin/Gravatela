@@ -10,8 +10,9 @@
  * O navegador abre com tela e microfone falsos (--use-fake-*-for-media-stream), então a
  * gravação acontece de verdade sem pedir nada a ninguém. Confere: versão na tela, sem
  * violação de CSP, gravação com pausa (o arquivo baixado tem a duração sem a pausa),
- * áudio no arquivo e gravação de uma área (o arquivo tem o tamanho da área).
- * Os arquivos baixados são conferidos com o ffprobe (precisa estar no PATH).
+ * áudio no arquivo, redução de ruído pedida (ou não) ao microfone conforme a opção e
+ * gravação de uma área (o arquivo tem o tamanho da área).
+ * Os arquivos baixados são conferidos pelo PyAV do .venv da raiz (scripts/sondar.py).
  */
 
 import { execFileSync, spawn } from "node:child_process";
@@ -19,6 +20,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { get } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const arg = (n) => process.argv.find((a) => a.startsWith(`--${n}=`))?.split("=").slice(1).join("=");
 const URL_APP = (arg("url") ?? "http://localhost:4180").replace(/\/?$/, "/");
@@ -42,9 +44,9 @@ const ok = (cond, msg) => {
   if (!cond) falhas.push(msg);
 };
 
-const perfil = join(tmpdir(), "gravatela-fumaca-perfil");
+// Pasta nova a cada rodada: a da anterior pode seguir travada pelo Chrome que acabou de fechar.
+const perfil = mkdtempSync(join(tmpdir(), "gravatela-fumaca-perfil-"));
 const downloads = mkdtempSync(join(tmpdir(), "gravatela-fumaca-"));
-rmSync(perfil, { recursive: true, force: true });
 // Porta sorteada: outra instância do Chrome na mesma porta faz a fumaça falar com o navegador errado.
 const porta = 9400 + Math.floor(Math.random() * 500);
 const nav = spawn(chrome, ["--headless=new", `--remote-debugging-port=${porta}`, `--user-data-dir=${perfil}`, "--no-first-run",
@@ -110,19 +112,11 @@ async function baixado(antes) {
   return null;
 }
 
+/** { duracao, streams: [{ codec_type, codec_name, width, height }] } */
 function sondar(arquivo) {
-  const saida = execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=duration",
-    "-of", "json", arquivo], { encoding: "utf8" });
-  const j = JSON.parse(saida);
-  // O arquivo do MediaRecorder às vezes não traz duration no format (WebM não traz); aí
-  // a duração é o fim do último pacote de qualquer faixa.
-  let duracao = Number(j.format?.duration);
-  if (!Number.isFinite(duracao)) {
-    const t = execFileSync("ffprobe", ["-v", "error", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0",
-      arquivo], { encoding: "utf8" });
-    duracao = Math.max(...t.split("\n").filter(Boolean).map((l) => l.split(",").map(Number).reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0)));
-  }
-  return { duracao, streams: j.streams };
+  const raiz = fileURLToPath(new URL("../..", import.meta.url));
+  const python = process.env.PYTHON ?? join(raiz, ".venv", "Scripts", "python.exe");
+  return JSON.parse(execFileSync(python, [join(raiz, "web", "scripts", "sondar.py"), arquivo], { encoding: "utf8" }));
 }
 
 try {
@@ -191,6 +185,26 @@ try {
   }
 
   if (!SO_PAGINA && !CELULAR) {
+    // 0) A opção só vale com o microfone ligado, e a página repassa a escolha ao navegador.
+    await avaliar(`(() => { const md = navigator.mediaDevices, original = md.getUserMedia.bind(md); window.__ruido = [];
+      md.getUserMedia = async (c) => { const f = await original(c);
+        window.__ruido.push([c.audio.noiseSuppression, f.getAudioTracks()[0].getSettings().noiseSuppression]); return f; }; })()`);
+    ok(await avaliar(`(() => { const m = document.getElementById('ck-microfone'), r = document.getElementById('ck-ruido');
+      const troca = (v) => { m.checked = v; m.dispatchEvent(new Event('change')); return r.disabled; };
+      return r.checked && troca(false) === true && troca(true) === false; })()`), "redução de ruído ligada por padrão e só com microfone");
+    // Uma gravação curta com a redução desligada; a gravação 1, abaixo, vai com ela ligada.
+    const marcarRuido = (v) => avaliar(`(() => { const r = document.getElementById('ck-ruido');
+      r.checked = ${v}; r.dispatchEvent(new Event('change')); })()`);
+    await marcarRuido(false);
+    const antesRuido = readdirSync(downloads);
+    await clicar("bt-gravar");
+    ok(await aguardar("document.getElementById('tempo').classList.contains('gravando')", 15000), "gravou sem redução de ruído");
+    await espera(700);
+    await clicar("bt-gravar");
+    await aguardar("!document.getElementById('painel-resultado').hidden", 15000);
+    await baixado(antesRuido);
+    await marcarRuido(true);
+
     // 1) Tela + "áudio do PC" + microfone falsos, com uma pausa de 1,5 s no meio.
     await avaliar(`(() => { for (const [id, v] of [['ck-audio-pc', true], ['ck-microfone', true], ['ck-area', false]]) {
       const c = document.getElementById(id); c.checked = v; c.dispatchEvent(new Event('change')); } })()`);
@@ -220,6 +234,9 @@ try {
       ok(tipos.some((t) => t.startsWith("audio:")), "arquivo tem áudio (mixer)");
       ok(s.duracao > 2.2 && s.duracao < 4.0, `duração ~3 s, sem a pausa de 1,5 s (${s.duracao.toFixed(2)} s)`);
     }
+
+    const ruido = JSON.stringify(await avaliar("window.__ruido"));
+    ok(ruido === "[[false,false],[true,true]]", `redução de ruído [pedida, aplicada] desligada e ligada: ${ruido}`);
 
     // 2) Só uma área: arrasta sobre a prévia e confere o tamanho do vídeo.
     await avaliar(`(() => { const c = document.getElementById('ck-area'); c.checked = true; c.dispatchEvent(new Event('change'));
@@ -257,7 +274,9 @@ try {
   // Com --use-fake-device-for-media-stream o Chrome simula a captura de tela como se fosse uma
   // câmera e esbarra no camera=() da Permissions-Policy. A página nunca pede câmera; num
   // navegador normal esse aviso não aparece.
-  const relevantes = erros.filter((e) => !/Permissions policy violation: camera is not allowed/.test(e));
+  // O Cloudflare Web Analytics só aceita o domínio publicado: em localhost o envio dele é recusado por CORS.
+  const relevantes = erros.filter((e) => !/Permissions policy violation: camera is not allowed/.test(e)
+    && (arg("url") || !/cloudflareinsights\.com|net::ERR_FAILED/.test(e)));
   const csp = relevantes.filter((e) => /Content Security Policy|Refused|Permissions policy/.test(e));
   ok(csp.length === 0, `sem violação de CSP/permissão${csp.length ? ": " + csp.join(" | ") : ""}`);
   const outros = relevantes.filter((e) => !csp.includes(e));
@@ -266,11 +285,23 @@ try {
   ok(false, "roteiro: " + e.message);
   if (erros.length) console.log("Erros do navegador:", erros);
 } finally {
+  const saiu = nav.exitCode !== null ? Promise.resolve(true) : new Promise((r) => nav.once("exit", () => r(true)));
+  cdp("Browser.close").catch(() => undefined);
+  if (!await Promise.race([saiu, espera(5000)])) {
+    // No Windows, kill() só derruba o processo pai; o Chrome deixa filhos rodando.
+    try {
+      if (process.platform === "win32") execFileSync("taskkill", ["/pid", String(nav.pid), "/T", "/F"], { stdio: "ignore" });
+      else nav.kill();
+    } catch { /* algum processo já tinha saído */ }
+  }
   ws.close();
-  // No Windows, kill() só derruba o processo pai; o Chrome deixa filhos rodando.
-  if (process.platform === "win32") execFileSync("taskkill", ["/pid", String(nav.pid), "/T", "/F"], { stdio: "ignore" });
-  else nav.kill();
-  rmSync(downloads, { recursive: true, force: true });
+  for (const pasta of [downloads, perfil]) {
+    try {
+      rmSync(pasta, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    } catch (e) {
+      console.log(`       (não deu para apagar ${pasta}: ${e.code})`);
+    }
+  }
 }
 console.log(falhas.length ? `\n${falhas.length} FALHA(S)` : "\nFUMAÇA OK");
 process.exit(falhas.length ? 1 : 0);

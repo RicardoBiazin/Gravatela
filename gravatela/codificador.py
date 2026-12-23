@@ -8,7 +8,8 @@ demais é descartado.
 O áudio passa por um Mixer: cada fonte (áudio do PC, microfone) é convertida para
 48 kHz estéreo e escrita na linha do tempo pela hora em que chegou. O mixer só
 entrega ao AAC o que tem mais de ATRASO_MIXER segundos, para dar tempo de todas as
-fontes chegarem; o que nenhuma fonte cobriu sai como silêncio.
+fontes chegarem; o que nenhuma fonte cobriu sai como silêncio. A redução de ruído (só do
+microfone) é feita na fonte, antes da soma.
 """
 
 import functools
@@ -16,6 +17,8 @@ from fractions import Fraction
 
 import av
 import numpy as np
+
+from .ruido import RedutorRuido
 
 # Em ordem de preferência no modo automático. h264_mf (Media Foundation) fica de fora:
 # aceita abrir em quase toda máquina e entrega qualidade ruim.
@@ -40,8 +43,8 @@ NOMES = {
 LAYOUTS = {1: "mono", 2: "stereo", 3: "2.1", 4: "quad", 6: "5.1", 8: "7.1"}
 TAXA_SAIDA = 48000
 
-# Diferença entre relógio e posição da fonte acima disso é buraco (silêncio). Abaixo
-# é só a oscilação normal de chegada dos pacotes.
+# Fonte atrasada em relação ao relógio mais que isso é buraco (silêncio); adiantada mais que
+# isso, o excesso é cortado. Abaixo é só a oscilação normal de chegada dos pacotes.
 TOLERANCIA_AUDIO = 0.1
 # Quanto o mixer espera as fontes antes de entregar um trecho ao codificador.
 ATRASO_MIXER = 0.5
@@ -85,7 +88,7 @@ def escolher_codificador(preferencia: str, largura: int, altura: int) -> str:
 class FonteAudio:
     """Uma entrada do mixer: converte para TAXA_SAIDA estéreo e lembra onde parou na linha do tempo."""
 
-    def __init__(self, taxa: int, canais: int, taxa_saida: int = TAXA_SAIDA):
+    def __init__(self, taxa: int, canais: int, reduzir_ruido: bool = False, taxa_saida: int = TAXA_SAIDA):
         self.layout = LAYOUTS.get(canais)
         if self.layout is None:
             raise ValueError(f"{canais} canais de áudio não suportados")
@@ -93,12 +96,22 @@ class FonteAudio:
         self._direto = taxa == taxa_saida and canais in (1, 2)
         self._conversor = None if self._direto else av.AudioResampler(format="s16", layout="stereo",
                                                                        rate=taxa_saida)
+        self._redutor = RedutorRuido() if reduzir_ruido else None
         self.posicao: int | None = None  # próxima amostra (na taxa de saída) a escrever
         self.nivel = 0.0
         self.t_ultimo = -1e9
 
+    @property
+    def pendentes(self) -> int:
+        """Amostras retidas na redução de ruído: a saída termina esse tanto antes da hora de chegada."""
+        return self._redutor.pendentes if self._redutor else 0
+
     def converter(self, dados: bytes) -> np.ndarray:
-        """PCM s16 intercalado da fonte -> (amostras, 2) int16 na taxa de saída."""
+        """PCM s16 intercalado da fonte -> (amostras, 2) int16 na taxa de saída, já sem ruído se pedido."""
+        pcm = self._para_estereo(dados)
+        return self._redutor.processar(pcm) if self._redutor else pcm
+
+    def _para_estereo(self, dados: bytes) -> np.ndarray:
         pcm = np.frombuffer(dados, dtype=np.int16).reshape(-1, self.canais)
         if self.canais == 1:
             # Duplicado aqui: o swresample baixaria 3 dB ao espalhar mono em estéreo.
@@ -116,9 +129,10 @@ class FonteAudio:
 class Mixer:
     """Soma as fontes numa linha do tempo única, em amostras de TAXA_SAIDA."""
 
-    def __init__(self, fontes: list[tuple[int, int]], taxa: int = TAXA_SAIDA):
+    def __init__(self, fontes: list[tuple], taxa: int = TAXA_SAIDA):
+        """fontes = (taxa, canais) ou (taxa, canais, reduzir_ruido)."""
         self.taxa = taxa
-        self.fontes = [FonteAudio(t, c, taxa) for t, c in fontes]
+        self.fontes = [FonteAudio(*f, taxa_saida=taxa) for f in fontes]
         self.entregue = 0  # amostras já devolvidas por retirar()
         self.relogio = 0.0  # maior instante visto (áudio ou vídeo)
         self._acumulado = np.zeros((0, 2), np.int32)  # cobre [entregue, entregue + len)
@@ -135,9 +149,14 @@ class Mixer:
         amostras = fonte.converter(dados)
         if not len(amostras):
             return
-        inicio = round(t_chegada * self.taxa) - len(amostras)
-        if fonte.posicao is None or inicio - fonte.posicao > TOLERANCIA_AUDIO * self.taxa:
+        inicio = round(t_chegada * self.taxa) - fonte.pendentes - len(amostras)
+        tolerancia = round(TOLERANCIA_AUDIO * self.taxa)
+        if fonte.posicao is None or inicio - fonte.posicao > tolerancia:
             fonte.posicao = inicio  # primeiro pacote ou volta depois de um silêncio
+        elif fonte.posicao - inicio > tolerancia:
+            # O relógio da placa de som corre mais que o do PC, ou pacotes presos chegaram de uma vez.
+            # Sem cortar o excesso, o som ficaria cada vez mais atrasado em relação ao vídeo.
+            amostras = amostras[fonte.posicao - inicio - tolerancia:]
         pos = fonte.posicao
         fonte.posicao += len(amostras)
         corte = max(0, self.entregue - pos)  # antes do início ou de trecho já entregue
@@ -174,8 +193,8 @@ class Mixer:
 
 class Codificador:
     def __init__(self, caminho: str, largura: int, altura: int, fps: int,
-                 audio: list[tuple[int, int]] | tuple[int, int] | None = None, codificador: str = "auto"):
-        """audio = lista de (taxa, canais), uma por fonte de PCM s16; None ou [] para vídeo mudo."""
+                 audio: list[tuple] | tuple | None = None, codificador: str = "auto"):
+        """audio = lista de (taxa, canais[, reduzir_ruido]), uma por fonte de PCM s16; None ou [] para vídeo mudo."""
         if largura % 2 or altura % 2:
             raise ValueError("largura e altura precisam ser pares")
         if isinstance(audio, tuple):

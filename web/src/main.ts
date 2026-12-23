@@ -26,7 +26,7 @@ let inicioGravacao = new Date();
 $("versao").textContent = __VERSAO__;
 
 // --- opções lembradas neste navegador ------------------------------------------------
-const OPCOES = ["ck-audio-pc", "ck-microfone", "ck-cursor", "ck-area"];
+const OPCOES = ["ck-audio-pc", "ck-microfone", "ck-ruido", "ck-cursor", "ck-area"];
 function carregarOpcoes(): void {
   try {
     const salvas = JSON.parse(localStorage.getItem("gt_opcoes") ?? "{}") as Record<string, boolean | string>;
@@ -67,6 +67,11 @@ function estado(texto: string): void {
 }
 
 // --- interface ------------------------------------------------------------------------
+/** A redução de ruído só faz sentido com o microfone ligado. */
+function estadoRuido(): void {
+  ck("ck-ruido").disabled = fase !== "pronto" || !ck("ck-microfone").checked;
+}
+
 function mostrarFase(nova: Fase): void {
   fase = nova;
   const gravando = nova === "gravando";
@@ -76,6 +81,7 @@ function mostrarFase(nova: Fase): void {
   $<HTMLButtonElement>("bt-pausar").disabled = !gravando;
   $<HTMLButtonElement>("bt-pausar").innerHTML = pausado ? "▶&nbsp; Continuar" : "❚❚&nbsp; Pausar";
   for (const id of [...OPCOES, "cb-fps"]) $<HTMLInputElement>(id).disabled = nova !== "pronto";
+  estadoRuido();
   $("painel-previa").hidden = nova === "pronto" || nova === "ocupado";
   $("dica-area").hidden = nova !== "area";
   $("acoes-area").hidden = nova !== "area";
@@ -154,7 +160,7 @@ async function escolherTela(): Promise<void> {
   if (ck("ck-microfone").checked) {
     try {
       microfone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: { echoCancellation: true, noiseSuppression: ck("ck-ruido").checked, autoGainControl: true },
       });
     } catch (e) {
       estado(`Microfone indisponível (${(e as DOMException).name}); gravando sem ele.`);
@@ -322,6 +328,7 @@ $("bt-pausar").addEventListener("click", alternarPausa);
 $("bt-comecar").addEventListener("click", () => area && void gravar(area));
 $("bt-cancelar").addEventListener("click", cancelar);
 for (const id of [...OPCOES, "cb-fps"]) $(id).addEventListener("change", salvarOpcoes);
+$("ck-microfone").addEventListener("change", estadoRuido);
 document.addEventListener("keydown", (e) => {
   const acao = acaoDoAtalho(e);
   if (!acao) return;

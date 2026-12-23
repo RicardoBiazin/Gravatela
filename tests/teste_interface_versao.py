@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 import app
 from gravatela import VERSAO
+from gravatela.audio import DispositivoAudio
 from gravatela.interface import JanelaPrincipal, formatar_tempo
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -85,6 +86,36 @@ class TesteInterface(unittest.TestCase):
         outra = JanelaPrincipal()
         self.assertEqual(int(outra.cb_fps.currentData()), 60)
         outra.close()
+
+    def test_reducao_de_ruido_segue_o_microfone_e_e_lembrada(self):
+        self.assertTrue(self.j.ck_ruido.isChecked())  # ligada por padrão
+        self.j.cb_microfone.setCurrentIndex(0)  # sem microfone
+        self.assertFalse(self.j.ck_ruido.isEnabled())
+        self.j.cb_microfone.addItem("Mic de teste", DispositivoAudio(0, "Mic de teste", 48000, 1, microfone=True))
+        self.j.cb_microfone.setCurrentIndex(self.j.cb_microfone.count() - 1)
+        self.assertTrue(self.j.ck_ruido.isEnabled())
+        self.j.ck_ruido.setChecked(False)
+        self.j._salvar_preferencias()
+        outra = JanelaPrincipal()
+        self.assertFalse(outra.ck_ruido.isChecked())
+        self.assertIn("Mic de teste", outra.statusBar().currentMessage())  # sumiu: avisa em vez de calar
+        outra.close()
+        self.j.cb_microfone.setCurrentIndex(0)
+        self.j.ck_ruido.setChecked(True)
+        self.j._salvar_preferencias()
+
+    def test_microfone_salvo_e_achado_quando_o_padrao_do_windows_muda(self):
+        cb = self.j.cb_microfone
+        cb.clear()
+        cb.addItem("Sem microfone", None)
+        for d in (DispositivoAudio(1, "A", 48000, 2, padrao=True, microfone=True),
+                  DispositivoAudio(2, "B", 48000, 2, microfone=True)):
+            cb.addItem(d.descricao, d)
+        for salvo, esperado in (("B (padrão)", "A (padrão)"), ("A", "A (padrão)"), ("B", "B"),
+                                ("Sem microfone", "Sem microfone")):
+            self.assertTrue(self.j._selecionar_audio(cb, salvo))
+            self.assertEqual(cb.currentText(), esperado)
+        self.assertFalse(self.j._selecionar_audio(cb, "C"))
 
     def test_formatar_tempo(self):
         self.assertEqual(formatar_tempo(3725.9), "01:02:05")

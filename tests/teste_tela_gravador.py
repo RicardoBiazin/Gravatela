@@ -4,12 +4,13 @@ import shutil
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import av
 import numpy as np
 
-from gravatela.audio import listar_microfones, listar_saidas, microfone_padrao, saida_padrao
+from gravatela.audio import DispositivoAudio, listar_microfones, listar_saidas, microfone_padrao, saida_padrao
 from gravatela.gravador import Gravador
 from gravatela.tela import CapturaTela, Monitor, area_de_trabalho_virtual, ativar_dpi, listar_monitores
 
@@ -119,6 +120,28 @@ class TesteGravador(unittest.TestCase):
         with av.open(caminho) as f:
             dur = {s.type: float(s.duration * s.time_base) for s in f.streams}
         self.assertAlmostEqual(dur["audio"], dur["video"], delta=0.2)
+
+    @unittest.skipUnless(microfone_padrao(), "sem microfone no PC")
+    def test_microfone_sem_reducao_de_ruido(self):
+        r, dur = self.gravar(1, monitor=Monitor("parte", 10, 10, 320, 240), codificador="cpu",
+                             microfone=microfone_padrao(), reduzir_ruido=False)
+        self.assertAlmostEqual(dur["audio"], dur["video"], delta=0.2)
+
+    @unittest.skipUnless(saida_padrao(), "sem saída de áudio no PC")
+    def test_indice_do_dispositivo_mudou_depois_da_lista(self):
+        # Plugar um headset renumera os dispositivos: tem de achar pelo nome.
+        r, dur = self.gravar(1, monitor=Monitor("parte", 10, 10, 320, 240), codificador="cpu",
+                             saida_audio=replace(saida_padrao(), indice=0))
+        self.assertIn("audio", dur)
+
+    def test_dispositivo_desconectado_avisa_e_nao_deixa_arquivo(self):
+        sumiu = DispositivoAudio(0, "Headset que foi embora", 48000, 2, microfone=True)
+        caminho = self.pasta / "sumiu.mp4"
+        g = Gravador(str(caminho), Monitor("parte", 10, 10, 320, 240), codificador="cpu", microfone=sumiu)
+        with self.assertRaisesRegex(OSError, "Headset que foi embora"):
+            g.iniciar()
+        self.assertFalse(g.gravando)
+        self.assertFalse(caminho.exists())
 
     def test_microfones_nao_incluem_loopback(self):
         for m in listar_microfones():

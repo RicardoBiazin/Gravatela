@@ -166,6 +166,20 @@ class TesteMixer(unittest.TestCase):
         self.assertFalse(saida[:round(0.03 * TAXA)].any())
         self.assertTrue((saida[round(0.03 * TAXA):, 0] == 100).all())
 
+    def test_placa_com_relogio_adiantado_nao_atrasa_o_som(self):
+        m = Mixer([(TAXA, CANAIS)])
+        for k in range(1, 1501):  # 30 s entregando 1% de amostras a mais que o relógio do PC
+            m.adicionar(0, k * 0.02 / 1.01, constante(0.02, 100))
+        adiantada = m.fontes[0].posicao / TAXA - m.relogio
+        self.assertLess(adiantada, 0.11)  # sem o corte seriam 0,3 s, e crescendo
+
+    def test_pacotes_presos_que_chegam_juntos_nao_atrasam_o_resto(self):
+        m = Mixer([(TAXA, CANAIS)])
+        chegadas = [k * 0.02 for k in range(1, 51)] + [1.4] * 20 + [k * 0.02 for k in range(71, 101)]
+        for t in chegadas:  # o PC engasgou de 1,0 a 1,4 s e entregou 20 pacotes de uma vez
+            m.adicionar(0, t, constante(0.02, 100))
+        self.assertLess(m.fontes[0].posicao / TAXA - 2.0, 0.11)
+
     def test_duas_fontes_sao_somadas(self):
         m = Mixer([(TAXA, CANAIS), (TAXA, CANAIS)])
         for k in range(1, 51):
