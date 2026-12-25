@@ -1,5 +1,7 @@
 # Gravatela
 
+**Página da ferramenta:** https://biazin.com.br/ferramentas/gravatela/
+
 Grava a tela do Windows junto com o áudio que sai do PC (o que toca nos alto-falantes ou no fone) e salva em `.mp4` (H.264 + AAC).
 
 - Escolha a tela (ou todas juntas) e o dispositivo de saída de áudio. Para gravar só um pedaço da tela, use **Escolher área…** e arraste o mouse. Esc cancela.
